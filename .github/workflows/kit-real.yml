@@ -15,6 +15,8 @@ jobs:
       BUNDLE_ID: 1SOPvsha1gIn4m7oVm_oa17N-BoyEI5DY
       BUNDLE_BYTES: "981379673"
     steps:
+      - uses: actions/checkout@v4
+
       - name: Job clock start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
