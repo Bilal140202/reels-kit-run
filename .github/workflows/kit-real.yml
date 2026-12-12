@@ -1,0 +1,119 @@
+name: kit-real
+
+# Runs the real Animated Reels Kit bundle (video-system-bundle-with-caches.tar.gz)
+# exactly as GUIDE.md Part 1 says: system packages, uv sync --frozen, check_setup.py,
+# then the kit's own Pet Rock film. Nothing in the kit is edited.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check-and-render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BUNDLE_ID: 1SOPvsha1gIn4m7oVm_oa17N-BoyEI5DY
+      BUNDLE_BYTES: "981379673"
+    steps:
+      - name: Job clock start
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          date -u +'job started %Y-%m-%dT%H:%M:%SZ'
+
+      - name: System packages (GUIDE 1.3)
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            librsvg2-bin ffmpeg fontconfig fonts-dejavu-core fonts-liberation fonts-urw-base35 \
+            fonts-mplus fonts-roboto-slab fonts-courier-prime fonts-league-spartan fonts-gfs-didot \
+            curl ca-certificates
+          rsvg-convert --version
+          ffmpeg -hide_banner -version | head -1
+          ffmpeg -hide_banner -encoders 2>/dev/null | grep -c libx264
+
+      - name: Install uv (GUIDE 1.3)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/uv" --version
+
+      - name: Download the bundle from Google Drive
+        run: |
+          bash .github/scripts/fetch_bundle.sh "$BUNDLE_ID" /tmp/bundle.tar.gz
+          SIZE=$(stat -c %s /tmp/bundle.tar.gz)
+          echo "bundle bytes: $SIZE (expected $BUNDLE_BYTES)"
+
+      - name: Extract into the runner home (GUIDE 1.4)
+        run: |
+          set -uo pipefail
+          mkdir -p "$HOME/work"
+          START=$(date +%s)
+          tar -xzf /tmp/bundle.tar.gz -C "$HOME/work" 2> /tmp/tar.log
+          echo "extract seconds: $(( $(date +%s) - START ))"
+          grep -v 'Ignoring unknown extended header' /tmp/tar.log | head -20 || true
+          du -sh "$HOME/work/video-system"
+          find "$HOME/work/video-system" -type f | wc -l
+          ls -la "$HOME/work/video-system"
+
+      - name: uv sync --frozen (GUIDE 1.4)
+        run: |
+          set -uo pipefail
+          cd "$HOME/work/video-system/toon"
+          uv sync --frozen 2>&1 | tail -25
+          uv run python -c 'import sys, numpy, PIL, cv2, scipy, skimage; print("python", sys.version.split()[0]); print("numpy", numpy.__version__, "opencv", cv2.__version__)'
+
+      - name: check_setup.py (GUIDE 1.6)
+        id: check
+        run: |
+          set -uo pipefail
+          cd "$HOME/work/video-system"
+          python3 tools/check_setup.py 2>&1 | tee "$GITHUB_WORKSPACE/check_setup.log"
+          RC=${PIPESTATUS[0]}
+          echo "check_setup exit code: $RC"
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "PASS: $(grep -c '^PASS' "$GITHUB_WORKSPACE/check_setup.log" || true)" | tee -a "$GITHUB_WORKSPACE/check_setup.log"
+          echo "WARN: $(grep -c '^WARN' "$GITHUB_WORKSPACE/check_setup.log" || true)" | tee -a "$GITHUB_WORKSPACE/check_setup.log"
+          echo "FAIL: $(grep -c '^FAIL' "$GITHUB_WORKSPACE/check_setup.log" || true)" | tee -a "$GITHUB_WORKSPACE/check_setup.log"
+
+      - name: Render the kit's Pet Rock film (GUIDE 1.7)
+        if: steps.check.outputs.rc == '0'
+        run: |
+          set -uo pipefail
+          cd "$HOME/work/video-system/toon"
+          export PYTHONPATH=.
+          START=$(date +%s)
+          uv run python -m toon.stage.render toon.films.pet_rock.film --workers 4 2>&1 | tee "$GITHUB_WORKSPACE/render.log"
+          echo "render seconds: $(( $(date +%s) - START ))" | tee -a "$GITHUB_WORKSPACE/render.log"
+
+      - name: Inspect the rendered file
+        if: steps.check.outputs.rc == '0'
+        run: |
+          set -uo pipefail
+          F=$(find "$HOME/work/video-system/films" -name 'pet_rock.mp4' -type f | head -1)
+          echo "file: $F"
+          ls -l "$F"
+          ffprobe -v error -show_entries format=duration,size,bit_rate \
+            -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,sample_rate,channels \
+            -of default=noprint_wrappers=1 "$F" | tee "$GITHUB_WORKSPACE/ffprobe.log"
+          ffmpeg -v error -i "$F" -f null - && echo "decodes clean end to end" | tee -a "$GITHUB_WORKSPACE/ffprobe.log"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$F" "$GITHUB_WORKSPACE/out/pet_rock.mp4"
+          ffmpeg -v error -y -i "$F" -vf "select=eq(n\,800)" -frames:v 1 "$GITHUB_WORKSPACE/out/frame800.png"
+          ls -l "$GITHUB_WORKSPACE/out"
+
+      - name: Wall clock
+        if: always()
+        run: |
+          echo "total job seconds: $(( $(date +%s) - JOB_START_EPOCH ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload film and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-real
+          if-no-files-found: warn
+          path: |
+            check_setup.log
+            render.log
+            ffprobe.log
+            out/*
